@@ -9,11 +9,7 @@ from __future__ import annotations
 import sqlite3
 
 
-def search_images(
-    conn: sqlite3.Connection,
-    query: str,
-    limit: int = 20,
-) -> list[sqlite3.Row]:
+def search_images(conn: sqlite3.Connection, query: str, limit: int = 20) -> list[sqlite3.Row]:
     """Search images using FTS5 across prompt, auto_description, and tags.
 
     Returns rows from the ``images`` table ordered by FTS5 rank (best match

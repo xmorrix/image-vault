@@ -13,7 +13,6 @@ from pathlib import Path
 
 import httpx
 
-
 _MIME_MAP: dict[str, str] = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",

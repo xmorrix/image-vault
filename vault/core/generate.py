@@ -7,6 +7,12 @@ import os
 import time
 import urllib.request
 from pathlib import Path
+from typing import Literal, cast
+
+import fal_client
+from openai import OpenAI
+
+SizeType = Literal["auto", "1024x1024", "1536x1024", "1024x1536", "256x256", "512x512", "1792x1024", "1024x1792"]
 
 
 def _prompt_hash(prompt: str) -> str:
@@ -14,12 +20,7 @@ def _prompt_hash(prompt: str) -> str:
 
 
 def generate_image(
-    prompt: str,
-    output_dir: Path,
-    size: str = "1792x1024",
-    model: str | None = None,
-    provider: str = "fal",
-    retries: int = 3,
+    prompt: str, output_dir: Path, size: str = "1792x1024", model: str | None = None, provider: str = "fal", retries: int = 3
 ) -> dict:
     """
     Generate an image and save it to *output_dir*.
@@ -31,7 +32,7 @@ def generate_image(
     if provider == "fal":
         return _generate_fal(prompt, output_dir, size, model, retries)
     elif provider == "openai":
-        return _generate_openai(prompt, output_dir, size, retries)
+        return _generate_openai(prompt, output_dir, cast(SizeType, size), retries)
     else:
         raise ValueError(f"Unknown provider: {provider!r}")
 
@@ -41,14 +42,7 @@ def generate_image(
 # ---------------------------------------------------------------------------
 
 
-def _generate_fal(
-    prompt: str,
-    output_dir: Path,
-    size: str,
-    model: str,
-    retries: int,
-) -> dict:
-    import fal_client  # type: ignore[import-untyped]
+def _generate_fal(prompt: str, output_dir: Path, size: str, model: str, retries: int) -> dict:
 
     width, height = _parse_size(size)
     args: dict = {
@@ -89,15 +83,9 @@ def _generate_fal(
 # ---------------------------------------------------------------------------
 
 
-def _generate_openai(
-    prompt: str,
-    output_dir: Path,
-    size: str,
-    retries: int,
-) -> dict:
-    import openai  # type: ignore[import-untyped]
+def _generate_openai(prompt: str, output_dir: Path, size: SizeType, retries: int) -> dict:
 
-    client = openai.OpenAI()
+    client = OpenAI()
     valid_sizes = {"1024x1024", "1792x1024", "1024x1792"}
     if size not in valid_sizes:
         size = "1792x1024"
@@ -105,13 +93,7 @@ def _generate_openai(
     last_err: Exception | None = None
     for attempt in range(retries):
         try:
-            response = client.images.generate(
-                model="gpt-image-2",
-                prompt=prompt,
-                size=size,  # type: ignore[arg-type]
-                response_format="url",
-                n=1,
-            )
+            response = client.images.generate(model="gpt-image-2", prompt=prompt, size=size, response_format="url", n=1)
             break
         except Exception as exc:
             last_err = exc
@@ -120,19 +102,16 @@ def _generate_openai(
     else:
         raise RuntimeError(f"OpenAI generation failed after {retries} retries: {last_err}")
 
+    if not response.data or not response.data[0].url:
+        raise RuntimeError("OpenAI generation failed: no image URL in response")
+
     image_url = response.data[0].url
     ph = _prompt_hash(prompt)
     dest = output_dir / f"img_{ph}_{int(time.time())}.png"
     urllib.request.urlretrieve(image_url, dest)  # noqa: S310
 
     w, h = _parse_size(size)
-    return {
-        "file": str(dest),
-        "model": "gpt-image-2",
-        "width": w,
-        "height": h,
-        "prompt_hash": ph,
-    }
+    return {"file": str(dest), "model": "gpt-image-2", "width": w, "height": h, "prompt_hash": ph}
 
 
 def _parse_size(size: str) -> tuple[int, int]:

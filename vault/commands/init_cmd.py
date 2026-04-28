@@ -37,12 +37,7 @@ def init_cmd() -> None:
     console.print(f"\n[green]✓[/green] Created [cyan]{vault_dir / 'images'}[/cyan]")
     console.print(f"[green]✓[/green] Initialised [cyan]{vault_dir / 'vault.db'}[/cyan]")
 
-    fish_cfg = vault_dir.parent / ".config" / "fish" / "conf.d" / "vault.fish"
-    console.print(
-        f"\nAdd this to your fish config ([dim]~/.config/fish/conf.d/vault.fish[/dim]):\n"
-        f"\n  [bold]set -x VAULT_DIR {vault_dir}[/bold]\n"
-        f"\nReload with: [dim]source ~/.config/fish/conf.d/vault.fish[/dim]\n"
-    )
+    _print_shell_hint(vault_dir)
 
 
 @click.command("stats")
@@ -82,6 +77,50 @@ def stats_cmd(as_json: bool) -> None:
         table.add_row(f"Model: {r['model'] or 'unknown'}", str(r["cnt"]))
     table.add_row("Last generated", last_created)
     console.print(table)
+
+
+def _detect_shell() -> str:
+    """Return 'fish', 'zsh', 'bash', or 'unknown' based on $SHELL / $0."""
+    shell_bin = os.environ.get("SHELL", "")
+    for name in ("fish", "zsh", "bash"):
+        if name in shell_bin:
+            return name
+    return "unknown"
+
+
+def _print_shell_hint(vault_dir: Path) -> None:
+    """Print shell-specific instructions for setting VAULT_DIR."""
+    shell = _detect_shell()
+
+    if shell == "fish":
+        cfg_file = "~/.config/fish/conf.d/vault.fish"
+        snippet = f"set -x VAULT_DIR {vault_dir}"
+        reload_cmd = f"source {cfg_file}"
+        console.print(
+            f"\nAdd this to your fish config ([dim]{cfg_file}[/dim]):\n"
+            f"\n  [bold]{snippet}[/bold]\n"
+            f"\nReload with: [dim]{reload_cmd}[/dim]\n"
+        )
+    elif shell == "zsh":
+        cfg_file = "~/.zshrc"
+        snippet = f'export VAULT_DIR="{vault_dir}"'
+        reload_cmd = f"source {cfg_file}"
+        console.print(
+            f"\nAdd this to your zsh config ([dim]{cfg_file}[/dim]):\n"
+            f"\n  [bold]{snippet}[/bold]\n"
+            f"\nReload with: [dim]{reload_cmd}[/dim]\n"
+        )
+    elif shell == "bash":
+        cfg_file = "~/.bashrc  [dim](or ~/.bash_profile on macOS)[/dim]"
+        snippet = f'export VAULT_DIR="{vault_dir}"'
+        reload_cmd = "source ~/.bashrc"
+        console.print(
+            f"\nAdd this to your bash config ([dim]~/.bashrc[/dim]):\n"
+            f"\n  [bold]{snippet}[/bold]\n"
+            f"\nReload with: [dim]{reload_cmd}[/dim]\n"
+        )
+    else:
+        console.print(f"\nSet the following environment variable in your shell config:\n\n  [bold]VAULT_DIR={vault_dir}[/bold]\n")
 
 
 def _require_vault_dir() -> Path:
