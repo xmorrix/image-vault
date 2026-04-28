@@ -44,7 +44,7 @@
 - **存储**：SQLite，图片文件存文件系统，元数据存 DB；`vault/core/db.py` 管理连接与 DDL
 - **接口契约**：与 `ppt-engine` 唯一接口是文件（resolved YAML + 本地图片路径），语言无关
 - **图像生成 API**：优先 fal.ai（`FAL_KEY`），预留 OpenAI 直连切换口（`OPENAI_API_KEY`）
-- **视觉识别 API**：使用 Claude Vision（`ANTHROPIC_API_KEY`），描述质量高，中文标签准确
+- **视觉识别 API**：使用 小米 MiMo-v2-omni 模型 `XIAOMI_API_KEY` + `XIAOMI_BASE_URL`
 
 ---
 
@@ -167,6 +167,20 @@
 
 **目标**：`vault resolve` 可处理 ppt-engine YAML，将所有 placeholder 替换为本地图片路径，输出 resolved YAML，与 `ppt-engine` 完成端到端联调。
 
+YAML 文件中 placeholder 字段示例：
+
+```yaml
+slides:
+  - type: rich-content
+    title: '商务会议'
+    subtitle: '团队围绕大屏讨论数据'
+    blocks:
+      - type: image
+        placeholder: '一张商务会议室照片，8人围坐，现代化设计，数据分析场景'
+        aspectRatio: '16:9'
+        w: 4.8
+```
+
 #### 任务
 
 - [ ] **实现 YAML placeholder 扫描器**  
@@ -187,7 +201,7 @@
        显示单张图片的完整元数据（Rich 面板），包含 `used_in` 列表。
 
 - [ ] **实现视觉识别核心模块 `core/vision.py`**  
-       调用 Anthropic Claude Vision API，对单张图片输出结构化 JSON：
+       调用 小米 MiMo-v2-omni 模型，对单张图片输出结构化 JSON：
 
   ```python
   # 返回结构
@@ -280,8 +294,8 @@
 | R2  | fal.ai 定价变动导致成本超预期                                           | 低   | 中   | `--dry-run` 先预览 prompt 数量，`vault stats` 跟踪累计生成次数（DB 记录）                                   |
 | R3  | ppt-engine YAML 结构升级，新增图片槽位字段，scanner 漏扫                | 中   | 低   | scanner 独立为纯函数 + 单测，ppt-engine 升级时同步更新字段列表                                              |
 | R4  | macOS arm64 上 CLIP 模型加载慢（首次 >30s），影响 Phase 3 体验          | 中   | 低   | Phase 3 向量化做成后台批处理命令 `vault embed`，不阻塞 resolve 主流程                                       |
-| R5  | Claude Vision 对图片的中文标签描述不稳定，auto_tags 质量参差            | 中   | 低   | prompt 中给出标签示例和格式约束；`vault import` 支持 `--tag` 手动覆盖；后续可重新识别 `vault reimport <id>` |
-| R6  | 批量 import 大文件夹时 Anthropic API 限流（Claude Vision 并发限制）     | 中   | 中   | 串行处理，请求间 `time.sleep(0.5)`；失败单张记录错误继续处理，最后汇总失败列表                              |
+| R5  | MiMo-v2-omni 对图片的中文标签描述不稳定，auto_tags 质量参差             | 中   | 低   | prompt 中给出标签示例和格式约束；`vault import` 支持 `--tag` 手动覆盖；后续可重新识别 `vault reimport <id>` |
+| R6  | 批量 import 大文件夹时 API 限流（MiMo-v2-omni 并发限制）                | 中   | 中   | 串行处理，请求间 `time.sleep(0.5)`；失败单张记录错误继续处理，最后汇总失败列表                              |
 
 ---
 
@@ -299,18 +313,20 @@
 **原因**：FTS5 支持 `prompt` + `auto_description` + `tags` 联合全文搜索，Phase 2 即可获得远强于子串匹配的搜索质量；图片积累后查询性能稳定，无需后期迁移。  
 **影响**：`vault/core/db.py` 管理连接、DDL、FTS5 虚拟表及 triggers；`$VAULT_DIR/vault.db` 为唯一数据文件，图片文件仍存文件系统。
 
-### 视觉识别模型：Claude Vision vs GPT-4o Vision vs fal.ai
+### 视觉识别模型：MiMo-v2-omni vs GPT-4o Vision vs fal.ai
 
 **背景**：需要对导入图片自动生成中文描述和标签，用于后续检索和复用匹配。  
 **选项：**
 
-- 方案 A：Claude Vision（`claude-sonnet-4-6`）— 描述质量高，中文友好，与 placeholder 文字风格匹配度最高
+- 方案 A：MiMo-v2-omni（`XIAOMI_API_KEY` + `XIAOMI_BASE_URL`）— 描述质量高，中文友好，与 placeholder 文字风格匹配度最高
 - 方案 B：GPT-4o Vision — 质量相近；需要额外 `OPENAI_API_KEY`，与生成 API key 分离
 - 方案 C：fal.ai 托管视觉模型 — 统一 key，但中文描述质量相对弱
 
-**决策**：选方案 A（Claude Vision）  
-**原因**：中文描述和标签的准确性直接影响后续 `search` 和 Phase 3 语义检索的命中率；Claude 中文理解能力最强；`ANTHROPIC_API_KEY` 对开发者来说通常已有。  
-**影响**：新增 `ANTHROPIC_API_KEY` 环境变量依赖；`core/vision.py` 抽象接口，预留后续切换其他模型。
+**决策**：选方案 A（MiMo-v2-omni）  
+**原因**：中文描述和标签的准确性直接影响后续 `search` 和 Phase 3 语义检索的命中率；MiMo-v2-omni 中文理解能力最强；`XIAOMI_API_KEY` 对开发者来说通常已有。  
+**影响**：新增 `XIAOMI_API_KEY` 和 `XIAOMI_BASE_URL` 环境变量依赖；`core/vision.py` 抽象接口，预留后续切换其他模型。
+
+### 图像生成 API：fal.ai vs OpenAI 直连
 
 **背景**：gpt-image-2 可通过 fal.ai 或 OpenAI 官方 API 调用。  
 **选项：**
@@ -333,7 +349,7 @@ image-vault/
     core/
       db.py                 # SQLite 连接、DDL、FTS5 虚拟表、find/insert 函数
       generate.py           # 调用 fal-client，抽象 provider 接口
-      vision.py             # Claude Vision 识别，describe_image() 纯函数
+      vision.py             # 小米 MiMo-v2-omni 识别，describe_image() 纯函数
       scanner.py            # 扫描 YAML placeholder 字段
       search.py             # 搜索接口（Phase 2 FTS5，Phase 3 叠加 CLIP）
     commands/
@@ -360,12 +376,13 @@ image-vault/
 
 ## 环境变量
 
-| 变量                | 默认值                                            | 说明                                    |
-| ------------------- | ------------------------------------------------- | --------------------------------------- |
-| `VAULT_DIR`         | `~/Pictures/image-vault`（`vault init` 交互设置） | 库根目录（vault.db + images/）          |
-| `FAL_KEY`           | _(必填)_                                          | fal.ai API Key，用于图片生成            |
-| `ANTHROPIC_API_KEY` | _(必填，import 命令)_                             | Claude Vision API Key，用于图片识别打标 |
-| `OPENAI_API_KEY`    | _(可选)_                                          | OpenAI 直连备用（`--provider openai`）  |
+| 变量              | 默认值                                            | 说明                                             |
+| ----------------- | ------------------------------------------------- | ------------------------------------------------ |
+| `VAULT_DIR`       | `~/Pictures/image-vault`（`vault init` 交互设置） | 库根目录（vault.db + images/）                   |
+| `FAL_KEY`         | _(必填)_                                          | fal.ai API Key，用于图片生成                     |
+| `XIAOMI_API_KEY`  | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Key，用于图片识别打标      |
+| `XIAOMI_BASE_URL` | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Base URL，用于图片识别打标 |
+| `OPENAI_API_KEY`  | _(可选)_                                          | OpenAI 直连备用（`--provider openai`）           |
 
 ---
 
