@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import click
+from dotenv import load_dotenv
 
 from vault.commands.generate_cmd import generate_cmd
 from vault.commands.import_cmd import import_cmd
@@ -10,6 +11,8 @@ from vault.commands.init_cmd import init_cmd, stats_cmd
 from vault.commands.list_cmd import list_cmd, show_cmd
 from vault.commands.resolve_cmd import resolve_cmd
 from vault.commands.search_cmd import search_cmd
+
+load_dotenv()
 
 
 @click.group()
