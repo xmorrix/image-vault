@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-import httpx
+from openai import OpenAI
 
 _MIME_MAP: dict[str, str] = {
     ".jpg": "image/jpeg",
@@ -56,38 +56,24 @@ def describe_image(image_path: str | Path) -> dict:
     model = os.environ.get("XIAOMI_MODEL", "mimo-v2-omni")
 
     mime = _MIME_MAP.get(image_path.suffix.lower(), "image/jpeg")
-    b64_data = base64.b64encode(image_path.read_bytes()).decode()
+    base64img = base64.b64encode(image_path.read_bytes()).decode()
 
-    payload = {
-        "model": model,
-        "messages": [
+    client = OpenAI(api_key=api_key, base_url=base_url, timeout=60.0)
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[
             {
                 "role": "user",
                 "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime};base64,{b64_data}"},
-                    },
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64img}"}},
                     {"type": "text", "text": _PROMPT},
                 ],
             }
         ],
-        "max_tokens": 512,
-        "temperature": 0.1,
-    }
-
-    resp = httpx.post(
-        f"{base_url}/chat/completions",
-        json=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        timeout=60,
+        max_completion_tokens=1024,
     )
-    resp.raise_for_status()
 
-    content = resp.json()["choices"][0]["message"]["content"].strip()
+    content = (resp.choices[0].message.content or "").strip()
 
     # Strip markdown code fences if the model wraps output anyway
     if content.startswith("```"):

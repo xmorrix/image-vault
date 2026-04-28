@@ -1,4 +1,4 @@
-"""Tests for vault/core/vision.py (mocked HTTP)."""
+"""Tests for vault/core/vision.py (mocked OpenAI SDK client)."""
 
 from __future__ import annotations
 
@@ -20,13 +20,6 @@ def sample_image(tmp_path: Path) -> Path:
     return img
 
 
-def _mock_response(payload: dict) -> MagicMock:
-    mock = MagicMock()
-    mock.json.return_value = payload
-    mock.raise_for_status.return_value = None
-    return mock
-
-
 def test_describe_image_success(sample_image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XIAOMI_API_KEY", "test-key")
     monkeypatch.setenv("XIAOMI_BASE_URL", "https://example.com/v1")
@@ -39,16 +32,17 @@ def test_describe_image_success(sample_image: Path, monkeypatch: pytest.MonkeyPa
         "dominant_colors": ["白色", "蓝色"],
     }
 
-    mock_resp = _mock_response({"choices": [{"message": {"content": json.dumps(expected)}}]})
+    mock_resp = MagicMock()
+    mock_resp.choices = [MagicMock(message=MagicMock(content=json.dumps(expected)))]
 
-    with patch("httpx.post", return_value=mock_resp) as mock_post:
+    with patch("vault.core.vision.OpenAI") as mock_openai:
+        mock_client = mock_openai.return_value
+        mock_client.chat.completions.create.return_value = mock_resp
         result = describe_image(sample_image)
 
     assert result["description"] == "一间现代会议室"
     assert "会议室" in result["tags"]
-    # Verify the request was made with the right base URL
-    call_url = mock_post.call_args[0][0]
-    assert "example.com/v1" in call_url
+    mock_openai.assert_called_once_with(api_key="test-key", base_url="https://example.com/v1", timeout=60.0)
 
 
 def test_describe_image_strips_markdown_fence(sample_image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,9 +52,12 @@ def test_describe_image_strips_markdown_fence(sample_image: Path, monkeypatch: p
     payload_json = json.dumps({"description": "desc", "tags": ["tag1"], "aspect": "横版", "dominant_colors": []})
     fenced = f"```json\n{payload_json}\n```"
 
-    mock_resp = _mock_response({"choices": [{"message": {"content": fenced}}]})
+    mock_resp = MagicMock()
+    mock_resp.choices = [MagicMock(message=MagicMock(content=fenced))]
 
-    with patch("httpx.post", return_value=mock_resp):
+    with patch("vault.core.vision.OpenAI") as mock_openai:
+        mock_client = mock_openai.return_value
+        mock_client.chat.completions.create.return_value = mock_resp
         result = describe_image(sample_image)
 
     assert result["description"] == "desc"
@@ -77,13 +74,16 @@ def test_describe_image_encodes_base64(sample_image: Path, monkeypatch: pytest.M
     monkeypatch.setenv("XIAOMI_BASE_URL", "https://example.com/v1")
 
     expected = {"description": "x", "tags": [], "aspect": "横版", "dominant_colors": []}
-    mock_resp = _mock_response({"choices": [{"message": {"content": json.dumps(expected)}}]})
+    mock_resp = MagicMock()
+    mock_resp.choices = [MagicMock(message=MagicMock(content=json.dumps(expected)))]
 
-    with patch("httpx.post", return_value=mock_resp) as mock_post:
+    with patch("vault.core.vision.OpenAI") as mock_openai:
+        mock_client = mock_openai.return_value
+        mock_client.chat.completions.create.return_value = mock_resp
         describe_image(sample_image)
 
     # The image_url in the payload should be base64 data URI
-    payload = mock_post.call_args[1]["json"]
+    payload = mock_client.chat.completions.create.call_args.kwargs
     image_url = payload["messages"][0]["content"][0]["image_url"]["url"]
     assert image_url.startswith("data:image/png;base64,")
 

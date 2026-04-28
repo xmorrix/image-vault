@@ -33,14 +33,7 @@ def _require_vault_dir() -> Path:
     return Path(vault).expanduser()
 
 
-def _import_one(
-    src: Path,
-    vault_dir: Path,
-    conn,
-    manual_tags: list[str],
-    skip_existing: bool,
-    dry_run: bool,
-) -> dict:
+def _import_one(src: Path, vault_dir: Path, conn, manual_tags: list[str], skip_existing: bool, dry_run: bool) -> dict:
     """Import a single image file.  Returns a status dict."""
     fh = _file_hash(src)
 
@@ -60,6 +53,8 @@ def _import_one(
     # Vision description
     try:
         vision_result = describe_image(dest)
+        # console.print(vision_result)
+
         auto_desc = vision_result.get("description", "")
         auto_tags = vision_result.get("tags", [])
     except Exception as exc:  # noqa: BLE001
@@ -100,14 +95,7 @@ def _import_one(
 @click.option("--skip-existing", is_flag=True, help="Skip files already in vault (by file hash)")
 @click.option("--dry-run", is_flag=True, help="List files to process without importing")
 @click.option("--json", "as_json", is_flag=True, help="Output summary as JSON")
-def import_cmd(
-    path: Path,
-    tag: str | None,
-    recursive: bool,
-    skip_existing: bool,
-    dry_run: bool,
-    as_json: bool,
-) -> None:
+def import_cmd(path: Path, tag: str | None, recursive: bool, skip_existing: bool, dry_run: bool, as_json: bool) -> None:
     """Import image(s) from PATH into the vault with automatic vision tagging."""
     vault_dir = _require_vault_dir()
     conn = get_db(vault_dir)
