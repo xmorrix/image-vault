@@ -21,11 +21,12 @@
 ### 范围
 
 **包含（Phase 1 & 2）：**
-- CLI 工具 `vault`，入口命令：`resolve` / `generate` / `list` / `search` / `stats` / `init`
+- CLI 工具 `vault`，入口命令：`resolve` / `generate` / `import` / `list` / `search` / `stats` / `init`
 - 本地图片资产库（文件系统 + `index.json` 元数据）
 - 精确匹配复用（prompt hash）
 - 调用 fal.ai `fal-ai/gpt-image-2` 生成图片
 - 扫描 ppt-engine YAML 的所有 placeholder 字段，输出 resolved YAML
+- 视觉识别导入：对本地图片/文件夹调用 Claude Vision 自动生成描述和标签并入库
 - `--json` 输出支持，方便 agent 调用
 
 **不包含（本次不做）：**
@@ -36,11 +37,12 @@
 
 ### 关键约束
 
-- **技术栈**：Python + uv（对齐 `pkb` 项目规范）；Click CLI；PyYAML；fal-client
+- **技术栈**：Python + uv（对齐 `pkb` 项目规范）；Click CLI；PyYAML；fal-client；anthropic
 - **CLI 风格**：参考 `pkb`：`--json` 全局输出、子命令分组、友好报错
 - **存储**：本地文件系统 + `index.json`（无需数据库，Phase 1 保持零重依赖）
 - **接口契约**：与 `ppt-engine` 唯一接口是文件（resolved YAML + 本地图片路径），语言无关
-- **API**：优先 fal.ai（`FAL_KEY`），预留 OpenAI 直连切换口（`OPENAI_API_KEY`）
+- **图像生成 API**：优先 fal.ai（`FAL_KEY`），预留 OpenAI 直连切换口（`OPENAI_API_KEY`）
+- **视觉识别 API**：使用 Claude Vision（`ANTHROPIC_API_KEY`），描述质量高，中文标签准确
 
 ---
 
@@ -78,6 +80,7 @@
       {
         "id": "img_abc123",
         "file": "~/.config/image-vault/images/img_abc123.png",
+        "source": "generated",
         "prompt": "团队围绕大屏讨论业务数据的横版照片",
         "prompt_hash": "a3f2c1d9",
         "model": "gpt-image-2",
@@ -85,11 +88,29 @@
         "aspect_ratio": "16:9",
         "created_at": "2026-04-28T10:23:00Z",
         "used_in": ["content/q1-review.yaml"],
-        "tags": []
+        "tags": [],
+        "auto_description": null,
+        "auto_tags": []
+      },
+      {
+        "id": "img_def456",
+        "file": "~/.config/image-vault/images/img_def456.jpg",
+        "source": "imported",
+        "prompt": "",
+        "prompt_hash": "",
+        "model": null,
+        "size": "1920x1080",
+        "aspect_ratio": "16:9",
+        "created_at": "2026-04-28T11:00:00Z",
+        "used_in": [],
+        "tags": ["商务", "会议室"],
+        "auto_description": "一间现代化会议室，8人围坐，中央有大屏幕显示数据图表，光线明亮",
+        "auto_tags": ["会议室", "商务", "团队", "数据", "横版"]
       }
     ]
   }
   ```
+  `source` 字段区分来源：`generated`（API 生成）/ `imported`（本地导入）。  
   实现 `vault/core/index.py`：`load_index()` / `save_index()` / `find_by_hash()` / `add_image()`。
 
 - [ ] **实现 `vault generate <prompt>`**（估算：4h）  
@@ -140,6 +161,30 @@
 - [ ] **实现 `vault show <id>`**（估算：1h）  
   显示单张图片的完整元数据（Rich 面板），包含 `used_in` 列表。
 
+- [ ] **实现视觉识别核心模块 `core/vision.py`**（估算：3h）  
+  调用 Anthropic Claude Vision API，对单张图片输出结构化 JSON：  
+  ```python
+  # 返回结构
+  {
+    "description": "一间现代化会议室，8人围坐...",
+    "tags": ["会议室", "商务", "团队", "数据"],
+    "aspect": "横版",
+    "dominant_colors": ["深蓝", "白色"]
+  }
+  ```  
+  prompt 固定为中文，要求模型只返回 JSON，不含 markdown 代码块。图片以 base64 编码传入（支持 jpg/png/webp）。实现为纯函数 `describe_image(image_path) -> dict`，独立于 CLI。
+
+- [ ] **实现 `vault import <path>`**（估算：4h）  
+  支持单文件和文件夹两种输入：  
+  - 单文件：复制图片到 `$VAULT_DIR/images/`，调用 `describe_image()` 获取描述和标签，写入 `index.json`
+  - 文件夹：递归扫描 jpg/png/webp 文件，逐一处理（支持 `--recursive`）
+  
+  支持选项：`--tag 商务,人物`（手动追加标签，与 auto_tags 合并）、`--dry-run`（只打印将处理的文件列表，不调用 API）、`--skip-existing`（跳过已按文件 hash 入库的图片，避免重复导入）、`--json`（输出处理摘要）。  
+  文件去重用文件内容 MD5 hash（`file_hash` 字段），与 `prompt_hash` 独立。
+
+- [ ] **在 search 中支持 auto_description 和 auto_tags 搜索**（估算：1h）  
+  Phase 2 子串搜索同时检索 `prompt`、`auto_description`、`auto_tags`、`tags` 四个字段，imported 图片也能被 `vault search` 命中。
+
 - [ ] **end-to-end 联调**（估算：3h）  
   取一份真实 ppt-engine `content/demo-1.yaml`（含 placeholder），执行完整流程：  
   ```bash
@@ -163,7 +208,9 @@
 - [ ] 第二次执行相同 YAML，全部命中本地库，无 API 调用，耗时 < 1s
 - [ ] resolved YAML 可被 `bun run.js` 直接渲染为合法 pptx，图片正常显示
 - [ ] `--dry-run` 不触发任何 API 调用，仅打印 prompt 列表
-- [ ] `vault search "会议室"` 返回包含该词的图片记录
+- [ ] `vault import ./assets/meeting.jpg` 执行后图片入库，`auto_description` 和 `auto_tags` 非空
+- [ ] `vault import ./assets/photos/ --recursive` 批量处理文件夹，重复文件（相同 file_hash）自动跳过
+- [ ] `vault search "会议室"` 能同时命中 generated 和 imported 的图片
 - [ ] `pytest` 全部通过（含集成测试）
 
 ---
@@ -200,6 +247,8 @@
 | R2 | fal.ai 定价变动导致成本超预期 | 低 | 中 | `--dry-run` 先预览 prompt 数量，`vault stats` 跟踪累计费用（记录在 index.json） |
 | R3 | ppt-engine YAML 结构升级，新增图片槽位字段，scanner 漏扫 | 中 | 低 | scanner 独立为纯函数 + 单测，ppt-engine 升级时同步更新字段列表 |
 | R4 | macOS arm64 上 CLIP 模型加载慢（首次 >30s），影响 Phase 3 体验 | 中 | 低 | Phase 3 向量化做成后台批处理命令 `vault embed`，不阻塞 resolve 主流程 |
+| R5 | Claude Vision 对图片的中文标签描述不稳定，auto_tags 质量参差 | 中 | 低 | prompt 中给出标签示例和格式约束；`vault import` 支持 `--tag` 手动覆盖；后续可重新识别 `vault reimport <id>` |
+| R6 | 批量 import 大文件夹时 Anthropic API 限流（Claude Vision 并发限制） | 中 | 中 | 串行处理，请求间 `time.sleep(0.5)`；失败单张记录错误继续处理，最后汇总失败列表 |
 
 ---
 
@@ -216,7 +265,19 @@
 **原因**：图片库初期规模小（< 500 张），全量加载 JSON 无性能问题；保持零重依赖，快速起步；Phase 3 若性能成为瓶颈再迁移 SQLite。  
 **影响**：`core/index.py` 接口需设计为可替换后端（`load/save/find/add`），迁移时只改实现不改调用方。
 
-### 图像生成 API：fal.ai vs OpenAI 直连
+### 视觉识别模型：Claude Vision vs GPT-4o Vision vs fal.ai
+
+**背景**：需要对导入图片自动生成中文描述和标签，用于后续检索和复用匹配。  
+**选项：**
+- 方案 A：Claude Vision（`claude-sonnet-4-6`）— 描述质量高，中文友好，与 placeholder 文字风格匹配度最高
+- 方案 B：GPT-4o Vision — 质量相近；需要额外 `OPENAI_API_KEY`，与生成 API key 分离
+- 方案 C：fal.ai 托管视觉模型 — 统一 key，但中文描述质量相对弱
+
+**决策**：选方案 A（Claude Vision）  
+**原因**：中文描述和标签的准确性直接影响后续 `search` 和 Phase 3 语义检索的命中率；Claude 中文理解能力最强；`ANTHROPIC_API_KEY` 对开发者来说通常已有。  
+**影响**：新增 `ANTHROPIC_API_KEY` 环境变量依赖；`core/vision.py` 抽象接口，预留后续切换其他模型。
+
+
 
 **背景**：gpt-image-2 可通过 fal.ai 或 OpenAI 官方 API 调用。  
 **选项：**
@@ -238,11 +299,13 @@ image-vault/
     core/
       index.py              # load/save/find_by_hash/add_image
       generate.py           # 调用 fal-client，抽象 provider 接口
+      vision.py             # Claude Vision 识别，describe_image() 纯函数
       scanner.py            # 扫描 YAML placeholder 字段
       search.py             # 搜索接口（Phase 2 子串，Phase 3 CLIP）
     commands/
       init_cmd.py           # vault init / vault stats
       generate_cmd.py       # vault generate
+      import_cmd.py         # vault import（单文件 / 文件夹）
       list_cmd.py           # vault list / vault show
       resolve_cmd.py        # vault resolve
       search_cmd.py         # vault search
@@ -251,6 +314,8 @@ image-vault/
     test_index.py
     test_scanner.py
     test_generate.py        # mock fal_client
+    test_vision.py          # mock anthropic client
+    test_import.py          # mock vision.py + 真实图片 fixture
     test_resolve.py         # mock fal_client + 真实 YAML fixture
   pyproject.toml
   README.md
@@ -265,8 +330,9 @@ image-vault/
 |------|--------|------|
 | `VAULT_DIR` | `~/.config/image-vault` | 库根目录（图片 + index.json） |
 | `VAULT_INDEX` | `$VAULT_DIR/index.json` | 元数据文件路径 |
-| `FAL_KEY` | _(必填)_ | fal.ai API Key |
-| `OPENAI_API_KEY` | _(可选)_ | OpenAI 直连备用 |
+| `FAL_KEY` | _(必填)_ | fal.ai API Key，用于图片生成 |
+| `ANTHROPIC_API_KEY` | _(必填，import 命令)_ | Claude Vision API Key，用于图片识别打标 |
+| `OPENAI_API_KEY` | _(可选)_ | OpenAI 直连备用（`--provider openai`） |
 
 ---
 
@@ -274,8 +340,11 @@ image-vault/
 
 ### 功能验收
 - [ ] `vault init` → `vault generate` → `vault list` 完整流程可用
+- [ ] `vault import <file>` 单张图片入库，`auto_description` 和 `auto_tags` 非空且为中文
+- [ ] `vault import <folder> --recursive` 批量入库，重复文件自动跳过
 - [ ] `vault resolve` 处理 ppt-engine YAML，输出 resolved YAML 可被直接渲染
 - [ ] 相同 prompt 第二次不触发 API 调用
+- [ ] `vault search` 可同时检索 generated 和 imported 图片
 - [ ] `--json` 在所有命令上输出合法 JSON
 
 ### 性能验收
@@ -295,3 +364,4 @@ image-vault/
 | 日期 | 变更内容 | 变更人 |
 |------|---------|--------|
 | 2026-04-28 | 初稿创建 | - |
+| 2026-04-28 | Phase 2 新增视觉识别导入能力（vault import + core/vision.py） | - |
