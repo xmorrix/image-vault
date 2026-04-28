@@ -1,0 +1,99 @@
+"""vault init & vault stats commands."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import click
+from rich.console import Console
+from rich.table import Table
+
+from vault.core.db import get_db, init_db
+
+console = Console()
+
+
+@click.command("init")
+def init_cmd() -> None:
+    """Initialise (or re-initialise) the image vault."""
+    # If VAULT_DIR is already set, skip the prompt
+    env_vault = os.environ.get("VAULT_DIR")
+    if env_vault:
+        vault_dir = Path(env_vault).expanduser()
+        console.print(f"[dim]VAULT_DIR already set → using[/dim] [cyan]{vault_dir}[/cyan]")
+    else:
+        console.print("\n[bold]Welcome to image-vault 🖼\n")
+        default = str(Path("~/Pictures/image-vault").expanduser())
+        raw = click.prompt(
+            f"Vault directory (default: {default})",
+            default=default,
+            show_default=False,
+        )
+        vault_dir = Path(raw).expanduser()
+
+    init_db(vault_dir)
+
+    console.print(f"\n[green]✓[/green] Created [cyan]{vault_dir / 'images'}[/cyan]")
+    console.print(f"[green]✓[/green] Initialised [cyan]{vault_dir / 'vault.db'}[/cyan]")
+
+    fish_cfg = vault_dir.parent / ".config" / "fish" / "conf.d" / "vault.fish"
+    console.print(
+        f"\nAdd this to your fish config ([dim]~/.config/fish/conf.d/vault.fish[/dim]):\n"
+        f"\n  [bold]set -x VAULT_DIR {vault_dir}[/bold]\n"
+        f"\nReload with: [dim]source ~/.config/fish/conf.d/vault.fish[/dim]\n"
+    )
+
+
+@click.command("stats")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON")
+def stats_cmd(as_json: bool) -> None:
+    """Show vault statistics."""
+    import json
+
+    vault_dir = _require_vault_dir()
+    conn = get_db(vault_dir)
+
+    total = conn.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+    files = conn.execute("SELECT file FROM images").fetchall()
+    total_bytes = sum(Path(r["file"]).stat().st_size for r in files if Path(r["file"]).exists())
+
+    model_rows = conn.execute("SELECT model, COUNT(*) AS cnt FROM images GROUP BY model").fetchall()
+
+    last_row = conn.execute("SELECT created_at FROM images ORDER BY created_at DESC LIMIT 1").fetchone()
+    last_created = last_row["created_at"] if last_row else "—"
+
+    if as_json:
+        data = {
+            "total_images": total,
+            "total_size_bytes": total_bytes,
+            "models": {r["model"] or "unknown": r["cnt"] for r in model_rows},
+            "last_created": last_created,
+        }
+        click.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
+    table = Table(title="Vault Stats", show_header=True)
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row("Total images", str(total))
+    table.add_row("Total size", _human_size(total_bytes))
+    for r in model_rows:
+        table.add_row(f"Model: {r['model'] or 'unknown'}", str(r["cnt"]))
+    table.add_row("Last generated", last_created)
+    console.print(table)
+
+
+def _require_vault_dir() -> Path:
+    vault = os.environ.get("VAULT_DIR")
+    if not vault:
+        raise click.ClickException("VAULT_DIR is not set. Run `vault init` first and set the env var.")
+    return Path(vault).expanduser()
+
+
+def _human_size(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+        n /= 1024  # type: ignore[assignment]
+    return f"{n:.1f} TB"
