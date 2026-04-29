@@ -48,6 +48,14 @@ def test_init_db_idempotent(tmp_path: Path) -> None:
     assert conn is not None
 
 
+def test_init_db_falls_back_when_simple_extension_invalid(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("VAULT_SIMPLE_EXT", "/non/existent/libsimple")
+    conn = init_db(tmp_path)
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='images_fts'").fetchone()
+    assert row is not None
+    assert "tokenize='unicode61'" in row[0]
+
+
 def test_insert_and_find_by_prompt_hash(tmp_vault) -> None:
     vault_dir, conn = tmp_vault
     rec = _record(vault_dir)

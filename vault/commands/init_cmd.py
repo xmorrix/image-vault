@@ -10,12 +10,15 @@ from rich.console import Console
 from rich.table import Table
 
 from vault.core.db import get_db, init_db
+from vault.core.simple_ext import install_simple_extension
 
 console = Console()
 
 
 @click.command("init")
-def init_cmd() -> None:
+@click.option("--install-simple", is_flag=True, help="Auto-download and install libsimple tokenizer extension.")
+@click.option("--simple-url", default="", help="Override download URL for libsimple zip package.")
+def init_cmd(install_simple: bool, simple_url: str) -> None:
     """Initialise (or re-initialise) the image vault."""
     # If VAULT_DIR is already set, skip the prompt
     env_vault = os.environ.get("VAULT_DIR")
@@ -31,6 +34,13 @@ def init_cmd() -> None:
             show_default=False,
         )
         vault_dir = Path(raw).expanduser()
+
+    if install_simple:
+        try:
+            ext_path = install_simple_extension(url=simple_url or None)
+        except Exception as exc:
+            raise click.ClickException(f"Failed to install libsimple: {exc}") from exc
+        console.print(f"[green]✓[/green] Installed [cyan]{ext_path}[/cyan]")
 
     init_db(vault_dir)
 
