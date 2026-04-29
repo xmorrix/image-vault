@@ -70,3 +70,56 @@ def test_init_with_custom_simple_url(tmp_path: Path, monkeypatch) -> None:
     result = runner.invoke(cli, ["init", "--install-simple", "--simple-url", custom_url])
     assert result.exit_code == 0, result.output
     assert called["url"] == custom_url
+
+
+def test_clean_removes_init_outputs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("VAULT_DIR", str(tmp_path))
+    keep_file = tmp_path / "keep.txt"
+    keep_file.write_text("keep", encoding="utf-8")
+    image_file = tmp_path / "images" / "asset.png"
+
+    runner = CliRunner()
+    init_result = runner.invoke(cli, ["init"])
+    assert init_result.exit_code == 0, init_result.output
+    image_file.write_bytes(b"PNG")
+
+    result = runner.invoke(cli, ["clean", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert not (tmp_path / "vault.db").exists()
+    assert (tmp_path / "images").is_dir()
+    assert image_file.exists()
+    assert keep_file.exists()
+    assert tmp_path.exists()
+
+
+def test_clean_keeps_images_dir_when_empty(tmp_path: Path, monkeypatch) -> None:
+    vault_dir = tmp_path / "my-vault"
+    monkeypatch.setenv("VAULT_DIR", str(vault_dir))
+
+    runner = CliRunner()
+    init_result = runner.invoke(cli, ["init"])
+    assert init_result.exit_code == 0, init_result.output
+
+    result = runner.invoke(cli, ["clean", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert vault_dir.exists()
+    assert (vault_dir / "images").is_dir()
+
+
+def test_clean_only_removes_db_related_files(tmp_path: Path, monkeypatch) -> None:
+    vault_dir = tmp_path / "my-vault"
+    monkeypatch.setenv("VAULT_DIR", str(vault_dir))
+
+    runner = CliRunner()
+    init_result = runner.invoke(cli, ["init"])
+    assert init_result.exit_code == 0, init_result.output
+
+    (vault_dir / "vault.db-wal").write_bytes(b"wal")
+    (vault_dir / "vault.db-shm").write_bytes(b"shm")
+
+    result = runner.invoke(cli, ["clean", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert not (vault_dir / "vault.db").exists()
+    assert not (vault_dir / "vault.db-wal").exists()
+    assert not (vault_dir / "vault.db-shm").exists()
+    assert (vault_dir / "images").is_dir()

@@ -20,20 +20,7 @@ console = Console()
 @click.option("--simple-url", default="", help="Override download URL for libsimple zip package.")
 def init_cmd(install_simple: bool, simple_url: str) -> None:
     """Initialise (or re-initialise) the image vault."""
-    # If VAULT_DIR is already set, skip the prompt
-    env_vault = os.environ.get("VAULT_DIR")
-    if env_vault:
-        vault_dir = Path(env_vault).expanduser()
-        console.print(f"[dim]VAULT_DIR already set → using[/dim] [cyan]{vault_dir}[/cyan]")
-    else:
-        console.print("\n[bold]Welcome to image-vault 🖼\n")
-        default = str(Path("~/Pictures/image-vault").expanduser())
-        raw = click.prompt(
-            f"Vault directory (default: {default})",
-            default=default,
-            show_default=False,
-        )
-        vault_dir = Path(raw).expanduser()
+    vault_dir = _resolve_vault_dir(interactive_title="Welcome to image-vault 🖼", prompt_label="Vault directory")
 
     if install_simple:
         try:
@@ -48,6 +35,54 @@ def init_cmd(install_simple: bool, simple_url: str) -> None:
     console.print(f"[green]✓[/green] Initialised [cyan]{vault_dir / 'vault.db'}[/cyan]")
 
     _print_shell_hint(vault_dir)
+
+
+@click.command("clean")
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt.")
+def clean_cmd(yes: bool) -> None:
+    """Remove database files created by `vault init` while preserving images."""
+    vault_dir = _resolve_vault_dir(interactive_title="Remove image-vault files", prompt_label="Vault directory to clean")
+
+    db_files = [
+        vault_dir / "vault.db",
+        vault_dir / "vault.db-wal",
+        vault_dir / "vault.db-shm",
+        vault_dir / "vault.db-journal",
+    ]
+
+    existing_files = [p for p in db_files if p.exists()]
+
+    if not existing_files:
+        console.print(f"[yellow]![/yellow] Nothing to clean in [cyan]{vault_dir}[/cyan]")
+        return
+
+    if not yes:
+        click.confirm(
+            f"This will remove {vault_dir / 'vault.db'} (images are preserved). Continue?",
+            abort=True,
+        )
+
+    for path in existing_files:
+        path.unlink()
+        console.print(f"[green]✓[/green] Removed [cyan]{path}[/cyan]")
+
+
+def _resolve_vault_dir(*, interactive_title: str, prompt_label: str) -> Path:
+    """Resolve vault directory from VAULT_DIR or interactive prompt."""
+    env_vault = os.environ.get("VAULT_DIR")
+    if env_vault:
+        vault_dir = Path(env_vault).expanduser()
+        console.print(f"[dim]VAULT_DIR already set → using[/dim] [cyan]{vault_dir}[/cyan]")
+        return vault_dir
+
+    console.print(f"\n[bold]{interactive_title}\n")
+    default = str(Path("~/Pictures/image-vault").expanduser())
+    raw = click.prompt(
+        f"{prompt_label} (default: {default})",
+        default=default,
+        show_default=False,
+    )
+    return Path(raw).expanduser()
 
 
 @click.command("stats")
