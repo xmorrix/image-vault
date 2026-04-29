@@ -2,7 +2,7 @@
 
 > **状态**：进行中  
 > **创建**：2026-04-28  
-> **最后更新**：2026-04-28（Phase 1 & 2 完成）  
+> **最后更新**：2026-04-29（补充 clean 命令与文档同步）  
 > **计划基准日期**：2026-04-28  
 > **负责人**：lesterliu@energytrust-cn.com
 
@@ -12,17 +12,21 @@
 
 ### 目标
 
-构建一个独立的 CLI 工具 `image-vault`，用于管理 AI 生成图片的资产库。核心能力：给定文字描述（prompt），优先从本地库中复用已有图片，未命中时调用 gpt-image-2 API 生成并入库；同时提供 YAML resolve 命令，将 `ppt-engine` YAML 中的 `placeholder` 字段替换为本地图片路径，输出可直接渲染的 resolved YAML。
+构建一个独立的 CLI 工具 `image-vault`，用于管理 AI 生成图片的资产库。
+核心能力：给定文字描述（prompt），优先从本地库中复用已有图片，未命中时调用 gpt-image-2 API 生成并入库；
+同时提供 YAML resolve 命令，将 `ppt-engine` YAML 中的 `placeholder` 字段替换为本地图片路径，输出可直接渲染的 resolved YAML。
 
 ### 背景
 
-`ppt-engine` 采用 YAML 驱动生成 PPT，支持在 `heroImage`、`backgroundImage`、`content.image`、`cards.items[].image`、`columns.items[].image` 等字段中写 `placeholder` 作为图片占位。当前缺少对这些占位的图片生成与复用管理能力，导致每次生成 PPT 时图片无法复用，成本高且一致性差。`image-vault` 作为独立工具补齐这一能力，通过文件（resolved YAML + 本地图片）与 `ppt-engine` 解耦集成。
+`ppt-engine` 采用 YAML 驱动生成 PPT，支持在 `heroImage`、`backgroundImage`、`content.image`、`cards.items[].image`、`columns.items[].image` 等字段中写 `placeholder` 作为图片占位。
+当前缺少对这些占位的图片生成与复用管理能力，导致每次生成 PPT 时图片无法复用，成本高且一致性差。
+`image-vault` 作为独立工具补齐这一能力，通过文件（resolved YAML + 本地图片）与 `ppt-engine` 解耦集成。
 
 ### 范围
 
 **包含（Phase 1 & 2）：**
 
-- CLI 工具 `vault`，入口命令：`resolve` / `generate` / `import` / `list` / `search` / `stats` / `init`
+- CLI 工具 `vault`，入口命令：`resolve` / `generate` / `import` / `list` / `show` / `search` / `stats` / `init` / `clean`
 - 本地图片资产库（文件系统 + SQLite 元数据）
 - 精确匹配复用（prompt hash）
 - 调用 fal.ai `fal-ai/gpt-image-2` 生成图片
@@ -41,7 +45,7 @@
 
 - **技术栈**：Python + uv；Click CLI；PyYAML；fal-client；anthropic
 - **CLI 风格**：`--json` 全局输出、子命令分组、友好报错
-- **存储**：SQLite，图片文件存文件系统，元数据存 DB；`vault/core/db.py` 管理连接与 DDL
+- **存储**：SQLite，图片文件存文件系统，元数据存 DB；`vault/core/db.py` 管理连接、DDL 与 FTS5 扩展加载
 - **接口契约**：与 `ppt-engine` 唯一接口是文件（resolved YAML + 本地图片路径），语言无关
 - **图像生成 API**：优先 fal.ai（`FAL_KEY`），预留 OpenAI 直连切换口（`OPENAI_API_KEY`）
 - **视觉识别 API**：使用 小米 MiMo-v2-omni 模型 `XIAOMI_API_KEY` + `XIAOMI_BASE_URL`
@@ -96,6 +100,9 @@
   若 `$VAULT_DIR` 已设置则跳过询问，直接使用环境变量值（支持幂等重复执行）。  
   使用 `click.prompt()` 实现交互，`pathlib.Path.expanduser()` 处理 `~` 展开。
 
+- [x] **实现 `vault clean`（安全清理）**  
+       提供与 `init` 互补的清理命令，删除数据库相关文件（`vault.db` / `vault.db-wal` / `vault.db-shm` / `vault.db-journal`），保留 `images/` 目录及其中资产文件，避免误删重要图片。
+
 - [x] **设计 SQLite 数据库结构**  
        实现 `vault/core/db.py`，负责 SQLite 连接管理、DDL 建表、FTS5 虚拟表。核心表结构：
 
@@ -121,17 +128,21 @@
   );
 
   -- FTS5 全文搜索，覆盖 prompt + auto_description + tags
+  -- tokenizer 由运行环境决定：优先 simple（加载 libsimple 扩展），不可用时回退 unicode61
   CREATE VIRTUAL TABLE images_fts USING fts5(
     id UNINDEXED,
     prompt,
     auto_description,
     tags_text,           -- 所有 tag 拼接为空格分隔字符串
     content='images',
-    tokenize='unicode61'
+              tokenize='simple | unicode61'
   );
   ```
 
-  提供函数：`get_db(vault_dir)` / `init_db(vault_dir)` / `find_by_prompt_hash(db, hash)` / `find_by_file_hash(db, hash)` / `insert_image(db, record)` / `add_tags(db, image_id, tags, source)`。
+提供函数：`get_db(vault_dir)` / `init_db(vault_dir)` / `load_extension(conn)` / `find_by_prompt_hash(db, hash)` / `find_by_file_hash(db, hash)` / `insert_image(db, record)` / `add_tags(db, image_id, tags, source)`。
+
+- [x] **接入 SQLite FTS5 全文搜索扩展**  
+       `init_db()` 初始化时尝试加载 libsimple 扩展并自动选择 tokenizer（`simple` 优先，失败回退 `unicode61`）；`get_db()` 连接阶段同样尝试加载扩展，保证查询侧 tokenizer 行为一致。
 
 - [x] **实现 auto_description 字段存储**  
        `images` 表新增 `auto_description TEXT` 列（`vault import` 写入，`vault generate` 为空）。FTS5 虚拟表同步索引此字段，支持全文搜索。
@@ -353,7 +364,7 @@ image-vault/
       scanner.py            # 扫描 YAML placeholder 字段
       search.py             # 搜索接口（Phase 2 FTS5，Phase 3 叠加 CLIP）
     commands/
-      init_cmd.py           # vault init / vault stats
+      init_cmd.py           # vault init / vault clean / vault stats
       generate_cmd.py       # vault generate
       import_cmd.py         # vault import（单文件 / 文件夹）
       list_cmd.py           # vault list / vault show
@@ -376,13 +387,14 @@ image-vault/
 
 ## 环境变量
 
-| 变量              | 默认值                                            | 说明                                             |
-| ----------------- | ------------------------------------------------- | ------------------------------------------------ |
-| `VAULT_DIR`       | `~/Pictures/image-vault`（`vault init` 交互设置） | 库根目录（vault.db + images/）                   |
-| `FAL_KEY`         | _(必填)_                                          | fal.ai API Key，用于图片生成                     |
-| `XIAOMI_API_KEY`  | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Key，用于图片识别打标      |
-| `XIAOMI_BASE_URL` | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Base URL，用于图片识别打标 |
-| `OPENAI_API_KEY`  | _(可选)_                                          | OpenAI 直连备用（`--provider openai`）           |
+| 变量               | 默认值                                            | 说明                                                              |
+| ------------------ | ------------------------------------------------- | ----------------------------------------------------------------- |
+| `VAULT_DIR`        | `~/Pictures/image-vault`（`vault init` 交互设置） | 库根目录（vault.db + images/）                                    |
+| `FAL_KEY`          | _(必填)_                                          | fal.ai API Key，用于图片生成                                      |
+| `VAULT_SIMPLE_EXT` | _(可选)_                                          | SQLite libsimple 扩展路径（不含后缀），用于 FTS5 simple tokenizer |
+| `XIAOMI_API_KEY`   | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Key，用于图片识别打标                       |
+| `XIAOMI_BASE_URL`  | _(必填，import 命令)_                             | 小米 MiMo-v2-omni API Base URL，用于图片识别打标                  |
+| `OPENAI_API_KEY`   | _(可选)_                                          | OpenAI 直连备用（`--provider openai`）                            |
 
 ---
 
@@ -391,6 +403,7 @@ image-vault/
 ### 功能验收
 
 - [x] `vault init` → `vault generate` → `vault list` 完整流程可用
+- [x] `vault clean` 仅清理 DB 文件，保留 `images/` 目录与资产
 - [x] `vault import <file>` 单张图片入库，`auto_description` 和 `auto_tags` 非空且为中文
 - [x] `vault import <folder> --recursive` 批量入库，重复文件自动跳过
 - [x] `vault resolve` 处理 ppt-engine YAML，输出 resolved YAML（逻辑已实现，end-to-end 联调待做）
@@ -405,9 +418,9 @@ image-vault/
 
 ### 上线前检查
 
-- [x] `pytest` 全部通过（41 个测试）
+- [x] `pytest` 全部通过（52 个测试）
 - [ ] `ruff check` 无报错
-- [ ] README.md 包含快速上手、命令参考、与 ppt-engine 集成示例
+- [ ] README.md 包含快速上手、命令参考
 - [x] `FAL_KEY` 未设置时报错友好（not `KeyError`，而是明确提示）
 
 ---
@@ -422,3 +435,6 @@ image-vault/
 | 2026-04-28 | 存储由 index.json 改为 SQLite（vault.db）                                                             | -      |
 | 2026-04-28 | Phase 1 完成：init/generate/list/show/stats 命令 + db.py 核心模块 + 15 个单元测试全绿                 | -      |
 | 2026-04-28 | Phase 2 完成：resolve/search/import 命令 + scanner.py/search.py/vision.py + 26 个测试全绿（共 41 个） | -      |
+| 2026-04-29 | 新增安全清理命令 `vault clean`，仅清理 DB 文件并保留 `images/` 资产                                   | -      |
+| 2026-04-29 | 测试用例扩充并全绿（共 52 个）                                                                        | -      |
+| 2026-04-29 | SQLite 接入 FTS5 tokenizer 扩展加载（libsimple），并在扩展不可用时自动回退 `unicode61`                | -      |
